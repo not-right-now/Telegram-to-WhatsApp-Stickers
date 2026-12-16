@@ -1,7 +1,7 @@
 telethon
-pillow==11.3.0
-rlottie-python==1.3.7
-webp==0.4.0
+pillow>=11.3.0
+rlottie-python>=1.3.7
+webp>=0.4.0
 av
 emoji
 regex
