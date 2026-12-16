@@ -4,7 +4,11 @@ import logging
 from PIL import Image
 from typing import Optional
 
+from .image import compress_image_to_webp_buffer
+
 logger = logging.getLogger(__name__)
+
+__all__ = ["has_webp_anim_container", "is_animated_webp", "wrap_static_as_animated"]
 
 
 def has_webp_anim_container(filepath: str) -> bool:
@@ -22,11 +26,17 @@ def has_webp_anim_container(filepath: str) -> bool:
     except Exception:
         return False
 
-def is_animated_webp(filepath: str, sanitize_single_frame: bool = True) -> bool:
+def is_animated_webp(
+    filepath: str,
+    sanitize_single_frame: bool = True,
+    max_size: Optional[int] = None,
+    quality: int = 80,
+) -> bool:
     """
     Check if a WebP file is animated (>= 2 frames).
     If it is a single frame WebP with an animation container and sanitize_single_frame is True,
-    it converts it in-place to a genuine static WebP and returns False.
+    it converts it in-place to a genuine static WebP (enforcing max_size in KB if given and
+    removing the file if it cannot fit) and returns False.
     """
     temp_path = f"{filepath}.tmp.webp"
     try:
@@ -36,13 +46,32 @@ def is_animated_webp(filepath: str, sanitize_single_frame: bool = True) -> bool:
             if n_frames > 1:
                 return True
             
-        # Single-frame WebP: check if it's trapped in an animation container
-        if sanitize_single_frame and has_webp_anim_container(filepath):
+            # Single-frame WebP: check if it's trapped in an animation container
+            if not (sanitize_single_frame and has_webp_anim_container(filepath)):
+                return False
+
             logger.info("Sanitizing single frame animated WebP to pure static WebP: %s", filepath)
-            with Image.open(filepath) as im:
-                im.save(temp_path, "WEBP")
-            os.replace(temp_path, filepath)
-            
+            im.load()
+            buf = compress_image_to_webp_buffer(
+                im,
+                quality=quality,
+                max_size=max_size,
+                compress_faster=True,
+            )
+
+        if buf is None:
+            logger.warning(
+                "Sanitized single-frame WebP %s exceeds size limit (%sKB); removing file.",
+                filepath,
+                max_size,
+            )
+            if os.path.exists(filepath):
+                os.remove(filepath)
+            return False
+
+        with open(temp_path, "wb") as f:
+            f.write(buf.getvalue())
+        os.replace(temp_path, filepath)
         return False
 
     except Exception as e:
@@ -66,18 +95,24 @@ async def wrap_static_as_animated(filepath: str, output_path: Optional[str] = No
         output_path = filepath
     
     temp_static_path = f"{filepath}.static.webp"
+    temp_out_path = f"{output_path}.anim.webp"
 
     try:
-        # make it a staic webp (in case of 1 frame animated webps)
-        with Image.open(filepath) as img:
-            img.save(temp_static_path, 'WEBP')
+        # Only re-encode if trapped in an animation container; otherwise keep existing encoding
+        # so already-compressed static stickers do not bloat.
+        if has_webp_anim_container(filepath):
+            with Image.open(filepath) as img:
+                img.save(temp_static_path, 'WEBP')
+            frame_input = temp_static_path
+        else:
+            frame_input = filepath
 
         process = await asyncio.create_subprocess_exec(
             'webpmux',
-            '-frame', temp_static_path, '+100+0+0+0+b',
-            '-frame', temp_static_path, '+100+0+0+0+b',
+            '-frame', frame_input, '+100+0+0+0+b',
+            '-frame', frame_input, '+100+0+0+0+b',
             '-loop', '0',
-            '-o', output_path,
+            '-o', temp_out_path,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE
         )
@@ -86,6 +121,7 @@ async def wrap_static_as_animated(filepath: str, output_path: Optional[str] = No
             _, stderr = await asyncio.wait_for(process.communicate(), timeout=10)
             
             if process.returncode == 0:
+                os.replace(temp_out_path, output_path)
                 return True
             else:
                 logger.error("webpmux failed (rc=%d) for %s: %s", process.returncode, filepath, stderr.decode().strip())
@@ -104,8 +140,9 @@ async def wrap_static_as_animated(filepath: str, output_path: Optional[str] = No
         logger.error("Failed to wrap static WebP as animated: %s Error: %s", filepath, e)
         return False
     finally:
-        if os.path.exists(temp_static_path):
-            try:
-                os.remove(temp_static_path)
-            except Exception:
-                pass
+        for temp_file in (temp_static_path, temp_out_path):
+            if os.path.exists(temp_file):
+                try:
+                    os.remove(temp_file)
+                except Exception:
+                    pass

@@ -20,6 +20,7 @@ from src.utils.file_helpers import *
 from src.utils.parsers import *
 from src.utils.network_tasks import NetworkTask
 from src.services.converters.anim_utils import *
+from src.services.converters.image import recompress_webp_file
 
 logger = logging.getLogger(__name__)
 
@@ -56,11 +57,15 @@ class StickerConverter:
                 ]
 
             if script_name in {'video.py', 'tgs.py'}:
-                args.extend([
-                    "--max-frames", str(MAX_WEBP_FRAMES),
-                    "--max-size", str(MAX_ANIMATED_WEBP_SIZE_KB),
-                    "--fast"
-                    ])
+                max_size_kb = MAX_ANIMATED_WEBP_SIZE_KB
+                args.extend(["--max-frames", str(MAX_WEBP_FRAMES)])
+            else:
+                max_size_kb = MAX_STATIC_WEBP_SIZE_KB
+
+            args.extend([
+                "--max-size", str(max_size_kb),
+                "--fast"
+                ])
 
             process = await asyncio.create_subprocess_exec(sys.executable, *args)
             
@@ -69,9 +74,14 @@ class StickerConverter:
                 await asyncio.wait_for(process.communicate(), timeout=CONVERSION_TIMEOUT)
                 
                 if process.returncode == 0:
-                    return True
+                    return os.path.exists(output_path)
                 else:
                     logger.error(f"Conversion process failed with return code {process.returncode}")
+                    if os.path.exists(output_path):
+                        try:
+                            os.remove(output_path)
+                        except OSError:
+                            pass
                     return False
                     
             except asyncio.TimeoutError:
@@ -81,6 +91,11 @@ class StickerConverter:
                     await process.wait() 
                 except Exception:
                     pass
+                if os.path.exists(output_path):
+                    try:
+                        os.remove(output_path)
+                    except OSError:
+                        pass
                 return False
                 
         except Exception as e:
@@ -182,6 +197,8 @@ class StickerConverter:
                 return None
             # If any sticker in the pack is animated, wrap all static ones as animated too
             await self._ensure_pack_animation_consistency(converted_stickers)
+            if not converted_stickers:
+                return None
             
             await self._create_icon(converted_stickers[0], os.path.join(pack_temp_dir, "icon.png"))
             await self._create_metadata_files(pack_temp_dir, title, author_name)
@@ -195,22 +212,53 @@ class StickerConverter:
         
     async def _ensure_pack_animation_consistency(self, sticker_paths: List[str]):
         """
-        Ensure all stickers in a pack have consistent animation status.
+        Ensure all stickers in a pack have consistent animation status and
+        adhere to WhatsApp file size limits.
         
         If any sticker is an animated WebP, all static stickers are wrapped
-        as 2-frame animated WebPs using webpmux. Stickers that fail to wrap
-        are removed from the pack to prevent crashes.
+        as 2-frame animated WebPs using webpmux. Otherwise (all-static pack),
+        any static sticker exceeding the static size cap is compressed or
+        removed. Stickers that fail processing or exceed size limits are
+        removed from the pack.
         """
         has_any_animated = False
         static_paths = []
         
-        for path in sticker_paths:
-            if is_animated_webp(path):
+        for path in list(sticker_paths):
+            if is_animated_webp(path, max_size=MAX_STATIC_WEBP_SIZE_KB, quality=STATIC_QUALITY):
                 has_any_animated = True
-            else:
+            elif os.path.exists(path):
                 static_paths.append(path)
+            else:
+                sticker_paths.remove(path)
         
-        if not has_any_animated or not static_paths:
+        if not static_paths:
+            return
+
+        if not has_any_animated:
+            for path in static_paths:
+                file_size_kb = os.path.getsize(path) / 1024
+                if file_size_kb > MAX_STATIC_WEBP_SIZE_KB:
+                    logger.warning(
+                        "Static sticker %s exceeds size limit (%.1fKB > %dKB), compressing...",
+                        path, file_size_kb, MAX_STATIC_WEBP_SIZE_KB
+                    )
+                    if not recompress_webp_file(
+                        path,
+                        quality=STATIC_QUALITY,
+                        max_size=MAX_STATIC_WEBP_SIZE_KB,
+                        compress_faster=True,
+                    ):
+                        logger.warning(
+                            "Static sticker %s exceeds size limit (%dKB) after compression, removing from pack.",
+                            path, MAX_STATIC_WEBP_SIZE_KB
+                        )
+                        sticker_paths.remove(path)
+                        try:
+                            if os.path.exists(path):
+                                os.remove(path)
+                        except Exception as e:
+                            logger.error(f"Failed to remove {path}: {e}")
             return
         
         logger.info(
