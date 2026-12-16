@@ -545,7 +545,7 @@ class BotHandlers:
 
     def _build_admin_reply_header(self, user_message_text: Optional[str]) -> str:
         """Builds the admin reply header, quoting the user's question in a collapsed expandable blockquote when available."""
-        if not user_message_text or not user_message_text.strip():
+        if not user_message_text or not user_message_text.strip() or is_media_placeholder(user_message_text):
             return CONTACT_ADMIN_REPLY_HEADER
 
         max_quote_length = 3500
