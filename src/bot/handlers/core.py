@@ -16,7 +16,7 @@ from telethon.errors import UserIsBlockedError
 from telethon.events import StopPropagation
 from telethon.tl.types import DocumentAttributeSticker, Message
 from telethon.extensions import html as telethon_html
-from typing import Optional, TYPE_CHECKING
+from typing import Optional, TYPE_CHECKING, Any
 
 from src import db
 from src.core.config import *
@@ -543,6 +543,39 @@ class BotHandlers:
             # remove user from adding queue set
             self.ctx.users_adding_to_queue.discard(user.id)
 
+    def _build_admin_reply_header(self, user_message_text: Optional[str]) -> str:
+        """Builds the admin reply header, quoting the user's question in a collapsed expandable blockquote when available."""
+        if not user_message_text or not user_message_text.strip():
+            return CONTACT_ADMIN_REPLY_HEADER
+
+        max_quote_length = 3500
+        trimmed_text = user_message_text.strip()
+        if len(trimmed_text) > max_quote_length:
+            trimmed_text = trimmed_text[:max_quote_length - 3] + "..."
+
+        safe_question = html.escape(trimmed_text)
+        return CONTACT_ADMIN_REPLY_HEADER_WITH_QUOTE.format(quoted_question=safe_question)
+
+    async def _send_admin_reply_to_user(
+        self,
+        original_user_id: int,
+        admin_msg: Message,
+        contact_msg: Optional[Any],
+    ) -> Message:
+        """Sends the reply header (replying to and quoting the user's query) followed by a copy of the admin's message."""
+        user_message_id = contact_msg['user_message_id'] if contact_msg else None
+        user_message_text = contact_msg['user_message_text'] if contact_msg else None
+        header_text = self._build_admin_reply_header(user_message_text)
+
+        await self.ctx.client.send_message(
+            original_user_id,
+            header_text,
+            reply_to=user_message_id,
+            parse_mode='html',
+            link_preview=False,
+        )
+        return await self.ctx.client.send_message(original_user_id, admin_msg)
+
     async def handle_admin_reply(self, event: events.NewMessage.Event) -> bool:
         """Handles an admin's reply, checking for duplicates before sending."""
         admin_id = event.sender_id
@@ -584,12 +617,17 @@ class BotHandlers:
 
                 original_user_id = int(user_id_match.group(1))
                 try:
+                    # Fetch the user's original contact message so we can reply to and quote it
+                    contact_msg = await db.get_contact_message(contact_id)
                     # Get the reply content for logging
                     reply_content = get_message_content_for_db(event.message)
                     
-                    # Send reply and logging shits
-                    await self.ctx.client.send_message(original_user_id, CONTACT_ADMIN_REPLY_HEADER, parse_mode='html')
-                    sent_msg = await self.ctx.client.send_message(original_user_id, event.message)
+                    # Send reply header + admin message copy and log it
+                    sent_msg = await self._send_admin_reply_to_user(
+                        original_user_id=original_user_id,
+                        admin_msg=event.message,
+                        contact_msg=contact_msg,
+                    )
                     await db.log_admin_reply(contact_id, admin_id, sent_msg.id, reply_content)
                     logger.info(f"Admin {admin_id} replied to user {original_user_id}")
                     await event.reply("✅ Reply sent to the user!")
@@ -1472,15 +1510,19 @@ class BotHandlers:
                         await event.edit("❌ Error: Could not find the original contact message.")
                         return
 
-                    original_user_id = details['user_message']['user_id']
+                    contact_msg = details['user_message']
+                    original_user_id = contact_msg['user_id']
                     
                     # Fetch the admin's reply message
                     admin_msg = await self.ctx.client.get_messages(event.chat_id, ids=admin_msg_id)
                     reply_content = get_message_content_for_db(admin_msg)
                     
                     # Send the reply and log it
-                    await self.ctx.client.send_message(original_user_id, CONTACT_ADMIN_REPLY_HEADER, parse_mode='html')
-                    sent_msg = await self.ctx.client.send_message(original_user_id, admin_msg)
+                    sent_msg = await self._send_admin_reply_to_user(
+                        original_user_id=original_user_id,
+                        admin_msg=admin_msg,
+                        contact_msg=contact_msg,
+                    )
                     await db.log_admin_reply(contact_id, user_id, sent_msg.id, reply_content)
                     logger.info(f"An admin replied to the already replied user {original_user_id}")
                     await event.edit("✅ Your additional reply has been sent.")

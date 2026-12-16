@@ -423,6 +423,13 @@ CONTACT_FAILURE_MESSAGE = '<tg-emoji emoji-id="5019523782004441717">❌</tg-emoj
 
 CONTACT_ADMIN_REPLY_HEADER = '<tg-emoji emoji-id="5406631276042002796">📨</tg-emoji> <b>A reply from the admin team <tg-emoji emoji-id="4992796097442218769">👇</tg-emoji></b>'
 
+CONTACT_ADMIN_REPLY_HEADER_WITH_QUOTE = (
+    '<tg-emoji emoji-id="5406631276042002796">📨</tg-emoji> <b>A reply from the admin team.</b>\n\n'
+    '<b>Your Query:</b>\n'
+    '<blockquote expandable>{quoted_question}</blockquote>\n\n'
+    '<tg-emoji emoji-id="4992796097442218769">👇</tg-emoji> <b>Admin\'s Reply:</b>'
+)
+
 CONTACT_ADMIN_NOTIFICATION_HEADER = """
 <tg-emoji emoji-id="5253742260054409879">📩</tg-emoji> <b>New User Message</b>
 

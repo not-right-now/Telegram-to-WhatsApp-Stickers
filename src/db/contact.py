@@ -31,6 +31,14 @@ async def log_admin_reply(contact_id: int, admin_id: int, admin_reply_message_id
         await conn.execute("UPDATE contact_messages SET status = 'replied' WHERE contact_id = $1", contact_id)
     logger.info(f"Logged admin reply for contact_id {contact_id} by admin {admin_id}")
 
+async def get_contact_message(contact_id: int) -> Optional[asyncpg.Record]:
+    """Fetches the original user contact message record for a given contact_id."""
+    pool = get_pool()
+    return await pool.fetchrow(
+        "SELECT * FROM contact_messages WHERE contact_id = $1",
+        contact_id
+    )
+
 async def get_previous_replies(contact_id: int) -> List[asyncpg.Record]:
     """Checks for and returns any previous replies for a given contact_id."""
     pool = get_pool()
